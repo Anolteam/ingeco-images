@@ -1,0 +1,113 @@
+services:
+  db:
+    build:
+      context: ./db
+      dockerfile: Dockerfile
+      args:
+        REPO_REF: ${DB_REPO_REF:-dev}
+        GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+        DB_REPO_TOKEN: ${DB_REPO_TOKEN:-${GITHUB_TOKEN:-}}
+      secrets:
+        - github_token
+    image: ingeco-db:dev
+    container_name: ingeco-db
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-rootpassword}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-ingeco_db}
+      MYSQL_USER: ${MYSQL_USER:-ingeco_user}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-ingecopassword}
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    volumes:
+      - db_data:/var/lib/mysql
+      # Optional: bind mount local schema for immediate updates without image rebuild
+      - ../db/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p$${MYSQL_ROOT_PASSWORD} || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - ingeco-network
+
+  back:
+    build:
+      context: ./back
+      dockerfile: Dockerfile
+      args:
+        REPO_REF: ${BACK_REPO_REF:-dev}
+        GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+        BACK_REPO_TOKEN: ${BACK_REPO_TOKEN:-${GITHUB_TOKEN:-}}
+      secrets:
+        - github_token
+    image: ingeco-back:dev
+    container_name: ingeco-back
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: development
+      HOST: 0.0.0.0
+      PORT: 8000
+      CORS_ORIGINS: '["http://localhost:5173","http://127.0.0.1:5173","http://front:5173"]'
+      DATABASE_HOST: db
+      DATABASE_PORT: 3306
+      DATABASE_NAME: ${MYSQL_DATABASE:-ingeco_db}
+      DATABASE_USER: ${MYSQL_USER:-ingeco_user}
+      DATABASE_PASSWORD: ${MYSQL_PASSWORD:-ingecopassword}
+    ports:
+      - "${BACK_PORT:-8000}:8000"
+    volumes:
+      # Sibling mount for live hot reload on host file edits
+      - ../back:/app
+    networks:
+      - ingeco-network
+
+  front:
+    build:
+      context: ./front
+      dockerfile: Dockerfile
+      args:
+        REPO_REF: ${FRONT_REPO_REF:-dev}
+        GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+        FRONT_REPO_TOKEN: ${FRONT_REPO_TOKEN:-${GITHUB_TOKEN:-}}
+      secrets:
+        - github_token
+    image: ingeco-front:dev
+    container_name: ingeco-front
+    restart: unless-stopped
+    depends_on:
+      - back
+    environment:
+      NODE_ENV: development
+      HOST: 0.0.0.0
+      PORT: 5173
+      BACKEND_URL: http://back:8000
+      VITE_BACKEND_URL: http://back:8000
+      CHOKIDAR_USEPOLLING: "true"
+      WATCHPACK_POLLING: "true"
+    ports:
+      - "${FRONT_PORT:-5173}:5173"
+    volumes:
+      # Sibling mount for live hot reload on host file edits
+      - ../front:/app
+      # Anonymous volume to protect Linux container node_modules from host overrides
+      - /app/node_modules
+    networks:
+      - ingeco-network
+
+networks:
+  ingeco-network:
+    driver: bridge
+    name: ingeco-network
+
+volumes:
+  db_data:
+    name: ingeco_db_data
+
+secrets:
+  github_token:
+    environment: GITHUB_TOKEN
