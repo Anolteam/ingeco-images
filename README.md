@@ -54,7 +54,7 @@ docker compose build
 docker compose up -d
 ```
 
-> Vous pouvez aussi copier `.env.example` vers `.env` (`cp .env.example .env`) et y renseigner `GITHUB_TOKEN=...` ou personnaliser les ports/identifiants fictifs.
+> Vous pouvez aussi copier `.env.example` vers `.env` (`cp .env.example .env`) et y renseigner `GITHUB_TOKEN=...`, personnaliser les ports/identifiants fictifs, ou définir une clé CARTO optionnelle `VITE_CARTO_API_KEY=...` (nécessite `docker compose build --no-cache front` après modification).
 
 ### 2. Accès aux services
 

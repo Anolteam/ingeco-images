@@ -37,8 +37,14 @@ RUN --mount=type=secret,id=github_token,required=false \
     test -f /app/package.json; \
     test -f /app/package-lock.json
 
-RUN npm ci && \
-    VITE_API_URL="${VITE_API_URL}" npm run build
+RUN --mount=type=secret,id=carto_api_key,required=false \
+    set -eu; \
+    CARTO_KEY=""; \
+    if [ -f /run/secrets/carto_api_key ]; then \
+        CARTO_KEY=$(tr -d '\r\n' < /run/secrets/carto_api_key); \
+    fi; \
+    npm ci && \
+    VITE_API_URL="${VITE_API_URL}" VITE_CARTO_API_KEY="${CARTO_KEY}" npm run build
 
 # ==============================================================================
 # Stage 2: Unprivileged Nginx static & reverse-proxy runtime

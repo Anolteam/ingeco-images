@@ -119,6 +119,7 @@ services:
         VITE_API_URL: ${VITE_API_URL:-/api/v1}
       secrets:
         - github_token
+        - carto_api_key
     image: ingeco-front:prod
     container_name: ingeco-front
     restart: unless-stopped
@@ -159,3 +160,5 @@ volumes:
 secrets:
   github_token:
     environment: GITHUB_TOKEN
+  carto_api_key:
+    environment: VITE_CARTO_API_KEY
