@@ -1,7 +1,13 @@
+.git
+.env
+.env.*
+secrets/
+*.log
+*.md
+Dockerfile*
+docker-compose*
 node_modules
 dist
 coverage
-.git
-.env.local
-test-results
-playwright-report
+.DS_Store
+Thumbs.db

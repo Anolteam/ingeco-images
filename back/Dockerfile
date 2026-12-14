@@ -1,70 +1,73 @@
 # syntax=docker/dockerfile:1.4
-FROM python:3.12-slim AS dev
 
-ENV PYTHONDONTWRITEBYTECODE=1
-ENV PYTHONUNBUFFERED=1
+# ==============================================================================
+# Stage 1: Clone ingeco-back (dev) and install production dependencies
+# ==============================================================================
+FROM python:3.12-slim-bookworm AS builder
 
-# Install git, ca-certificates, and build tools
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     ca-certificates \
-    curl \
     build-essential \
     && rm -rf /var/lib/apt/lists/*
 
-WORKDIR /app
-
-# Build arguments for git clone
 ARG REPO_URL="https://github.com/Anolteam/ingeco-back.git"
 ARG REPO_REF="dev"
-ARG GITHUB_TOKEN=""
-ARG BACK_REPO_TOKEN=""
+ARG CACHE_BUST="1"
 
-# Clone the repository using BuildKit secret mount or build ARG fallback
 RUN --mount=type=secret,id=github_token,required=false \
-    --mount=type=secret,id=BACK_REPO_TOKEN,required=false \
-    --mount=type=secret,id=repo_token,required=false \
-    set -e; \
+    --mount=type=secret,id=back_repo_token,required=false \
+    set -eu; \
     TOKEN=""; \
     if [ -f /run/secrets/github_token ]; then \
-        TOKEN=$(cat /run/secrets/github_token | tr -d '\r\n'); \
-    elif [ -f /run/secrets/BACK_REPO_TOKEN ]; then \
-        TOKEN=$(cat /run/secrets/BACK_REPO_TOKEN | tr -d '\r\n'); \
-    elif [ -f /run/secrets/repo_token ]; then \
-        TOKEN=$(cat /run/secrets/repo_token | tr -d '\r\n'); \
-    elif [ -n "$BACK_REPO_TOKEN" ]; then \
-        TOKEN="$BACK_REPO_TOKEN"; \
-    elif [ -n "$GITHUB_TOKEN" ]; then \
-        TOKEN="$GITHUB_TOKEN"; \
+        TOKEN=$(tr -d '\r\n' < /run/secrets/github_token); \
+    elif [ -f /run/secrets/back_repo_token ]; then \
+        TOKEN=$(tr -d '\r\n' < /run/secrets/back_repo_token); \
     fi; \
-    echo "Cloning back repository (${REPO_REF})..."; \
+    echo "Cloning ingeco-back (${REPO_REF}, bust=${CACHE_BUST})..."; \
     if [ -n "$TOKEN" ]; then \
-        AUTH_URL=$(echo "$REPO_URL" | sed -E "s|https://|https://x-access-token:${TOKEN}@|"); \
-        git clone --depth 1 --branch "$REPO_REF" "$AUTH_URL" /app; \
-        git remote set-url origin "$REPO_URL"; \
+        AUTH_URL=$(printf '%s' "$REPO_URL" | sed -E "s|https://|https://x-access-token:${TOKEN}@|"); \
+        git clone --depth 1 --branch "$REPO_REF" "$AUTH_URL" /src; \
     else \
-        git clone --depth 1 --branch "$REPO_REF" "$REPO_URL" /app; \
+        git clone --depth 1 --branch "$REPO_REF" "$REPO_URL" /src; \
     fi; \
-    pip install --no-cache-dir --upgrade pip; \
-    if [ -f requirements-dev.txt ]; then \
-        pip install --no-cache-dir -r requirements-dev.txt; \
-    elif [ -f requirements.txt ]; then \
-        pip install --no-cache-dir -r requirements.txt; \
-    fi; \
-    # Create template copy to support empty host volume mounts in development
-    cp -r /app /app-template
+    rm -rf /src/.git; \
+    test -f /src/requirements.txt; \
+    test -d /src/app
 
-# Copy custom entrypoint
-COPY entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+RUN python3 -m venv /opt/venv && \
+    /opt/venv/bin/pip install --no-cache-dir --upgrade pip && \
+    /opt/venv/bin/pip install --no-cache-dir -r /src/requirements.txt
 
-# Environment variables for dev and hot reload
-ENV ENVIRONMENT=development
-ENV HOST=0.0.0.0
-ENV PORT=8000
-ENV CORS_ORIGINS=["http://localhost:5173","http://127.0.0.1:5173","http://front:5173"]
+# ==============================================================================
+# Stage 2: Minimal hardened production runtime
+# ==============================================================================
+FROM python:3.12-slim-bookworm AS production
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    tini \
+    && rm -rf /var/lib/apt/lists/* && \
+    groupadd --gid 1001 appgroup && \
+    useradd --uid 1001 --gid 1001 --create-home --shell /usr/sbin/nologin appuser
+
+WORKDIR /app
+
+COPY --from=builder --chown=appuser:appgroup /opt/venv /opt/venv
+COPY --from=builder --chown=appuser:appgroup /src/app /app/app
+
+ENV PATH="/opt/venv/bin:$PATH" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    ENVIRONMENT=production \
+    HOST=0.0.0.0 \
+    PORT=8000
+
+USER appuser
 
 EXPOSE 8000
 
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+HEALTHCHECK --interval=15s --timeout=5s --start-period=15s --retries=5 \
+    CMD ["python3", "-c", "import sys, urllib.request; resp = urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3); sys.exit(0 if resp.status == 200 else 1)"]
+
+ENTRYPOINT ["/usr/bin/tini", "--"]
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1", "--proxy-headers", "--forwarded-allow-ips", "*"]

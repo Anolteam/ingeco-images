@@ -1,66 +1,62 @@
 # syntax=docker/dockerfile:1.4
-FROM node:22-bookworm-slim AS dev
 
-# Install git, ca-certificates and curl for cloning private repos
+# ==============================================================================
+# Stage 1: Clone ingeco-front (dev) and build static Vite production bundle
+# ==============================================================================
+FROM node:22-bookworm-slim AS builder
+
 RUN apt-get update && apt-get install -y --no-install-recommends \
     git \
     ca-certificates \
-    curl \
     && rm -rf /var/lib/apt/lists/*
+
+ARG REPO_URL="https://github.com/Anolteam/ingeco-front.git"
+ARG REPO_REF="dev"
+ARG CACHE_BUST="1"
+ARG VITE_API_URL="/api/v1"
 
 WORKDIR /app
 
-# Build arguments for git clone
-ARG REPO_URL="https://github.com/Anolteam/ingeco-front.git"
-ARG REPO_REF="dev"
-ARG GITHUB_TOKEN=""
-ARG FRONT_REPO_TOKEN=""
-
-# Clone the repository using BuildKit secret mount or build ARG fallback
 RUN --mount=type=secret,id=github_token,required=false \
-    --mount=type=secret,id=FRONT_REPO_TOKEN,required=false \
-    --mount=type=secret,id=repo_token,required=false \
-    set -e; \
+    --mount=type=secret,id=front_repo_token,required=false \
+    set -eu; \
     TOKEN=""; \
     if [ -f /run/secrets/github_token ]; then \
-        TOKEN=$(cat /run/secrets/github_token | tr -d '\r\n'); \
-    elif [ -f /run/secrets/FRONT_REPO_TOKEN ]; then \
-        TOKEN=$(cat /run/secrets/FRONT_REPO_TOKEN | tr -d '\r\n'); \
-    elif [ -f /run/secrets/repo_token ]; then \
-        TOKEN=$(cat /run/secrets/repo_token | tr -d '\r\n'); \
-    elif [ -n "$FRONT_REPO_TOKEN" ]; then \
-        TOKEN="$FRONT_REPO_TOKEN"; \
-    elif [ -n "$GITHUB_TOKEN" ]; then \
-        TOKEN="$GITHUB_TOKEN"; \
+        TOKEN=$(tr -d '\r\n' < /run/secrets/github_token); \
+    elif [ -f /run/secrets/front_repo_token ]; then \
+        TOKEN=$(tr -d '\r\n' < /run/secrets/front_repo_token); \
     fi; \
-    echo "Cloning front repository (${REPO_REF})..."; \
+    echo "Cloning ingeco-front (${REPO_REF}, bust=${CACHE_BUST})..."; \
     if [ -n "$TOKEN" ]; then \
-        AUTH_URL=$(echo "$REPO_URL" | sed -E "s|https://|https://x-access-token:${TOKEN}@|"); \
+        AUTH_URL=$(printf '%s' "$REPO_URL" | sed -E "s|https://|https://x-access-token:${TOKEN}@|"); \
         git clone --depth 1 --branch "$REPO_REF" "$AUTH_URL" /app; \
-        git remote set-url origin "$REPO_URL"; \
     else \
         git clone --depth 1 --branch "$REPO_REF" "$REPO_URL" /app; \
     fi; \
-    if [ -f package-lock.json ]; then \
-        npm ci; \
-    else \
-        npm install; \
+    rm -rf /app/.git; \
+    test -f /app/package.json; \
+    test -f /app/package-lock.json
+
+RUN --mount=type=secret,id=carto_api_key,required=false \
+    set -eu; \
+    CARTO_KEY=""; \
+    if [ -f /run/secrets/carto_api_key ]; then \
+        CARTO_KEY=$(tr -d '\r\n' < /run/secrets/carto_api_key); \
     fi; \
-    # Create template copy to support empty host volume mounts in development
-    cp -r /app /app-template
+    npm ci && \
+    VITE_API_URL="${VITE_API_URL}" VITE_CARTO_API_KEY="${CARTO_KEY}" npm run build
 
-# Copy custom entrypoint
-COPY entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+# ==============================================================================
+# Stage 2: Unprivileged Nginx static & reverse-proxy runtime
+# ==============================================================================
+FROM nginxinc/nginx-unprivileged:1.27-alpine AS production
 
-# Environment variables for dev and hot reload
-ENV NODE_ENV=development
-ENV HOST=0.0.0.0
-ENV PORT=5173
-ENV CHOKIDAR_USEPOLLING=true
-ENV WATCHPACK_POLLING=true
+COPY --chown=101:101 nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=builder --chown=101:101 /app/dist /usr/share/nginx/html
 
-EXPOSE 5173
+EXPOSE 8080
 
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
-CMD ["npm", "run", "dev", "--", "--host", "0.0.0.0", "--port", "5173"]
+HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=5 \
+    CMD ["wget", "-qO-", "http://127.0.0.1:8080/healthz"]
+
+CMD ["nginx", "-g", "daemon off;"]

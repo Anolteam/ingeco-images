@@ -1,174 +1,97 @@
-# Ingeco Docker Images (Front, Back & DB)
+# Ingeco Connect — Stack Docker de Production (Base de données 100% fictive)
 
-Ce dépôt (`ingeco-images`) fournit les configurations Docker et l'orchestration Docker Compose pour le projet **Ingeco** :
-- **Front-end** (`ingeco-front`) : React 19 + TypeScript + Vite (avec serveur de développement et Hot Module Replacement / HMR).
-- **Back-end** (`ingeco-back`) : FastAPI + Python 3.12 (avec serveur Uvicorn en mode `--reload`).
-- **Base de données** (`ingeco-db`) : MySQL 8.0 avec initialisation automatique du schéma (`init.sql`).
-
-Les images clonent directement les dépôts privés GitHub au moment du build à l'aide de secrets sécurisés (Docker BuildKit / PAT GitHub) et sont configurées pour le développement local avec rechargement à chaud (Hot Reload).
+Ce dépôt (`ingeco-images`, branche `main`) fournit une stack Docker **autonome et prête pour la production** combinant :
+- **Front-end** (`ingeco-front`, branche `dev`) : build statique Vite/React 19 servi par `nginxinc/nginx-unprivileged` (non-root, gzip, proxy `/api/` avec support SSE).
+- **Back-end** (`ingeco-back`, branche `dev`) : FastAPI + Python 3.12 dans un venv isolé sous `tini` et un utilisateur non-root (`appuser`), 1 worker Uvicorn (préservant l'état mémoire des modules non encore migrés en SQL et le hub temps réel SSE).
+- **Base de données** (`ingeco-db`, branche `main`) : MariaDB 10.11 initialisée avec le schéma complet `schema_ingeco_connect.sql` + migration de compatibilité (`CHAUFFEUR.num_carte_vtc` nullable).
+- **Peuplement fictif automatique** (`db-seed`) : conteneur one-shot idempotent générant et insérant les **100 000 enregistrements 100% fictifs** au premier démarrage (sans aucune donnée réelle).
 
 ---
 
 ## 📁 Structure
 
-```
+```text
 images/
-├── docker-compose.yml       # Orchestration des conteneurs (db, back, front)
-├── .env.example             # Modèle de variables d'environnement & secrets
+├── docker-compose.yml         # Orchestration production (db, db-seed, back, front)
+├── .env.example               # Variables d'environnement documentées
 ├── .gitignore
 ├── front/
-│   ├── Dockerfile           # Image Dev Node 22 + clone ingeco-front + Vite HMR
-│   ├── entrypoint.sh        # Script d'entrée (gestion volumes montés & proxy API)
+│   ├── Dockerfile             # Multi-stage Node 22 -> Nginx unprivileged
+│   ├── nginx.conf             # Config SPA + reverse proxy /api/ (SSE ready)
 │   └── .dockerignore
 ├── back/
-│   ├── Dockerfile           # Image Dev Python 3.12 + clone ingeco-back + Uvicorn reload
-│   ├── entrypoint.sh        # Script d'entrée (restauration template & démarrage)
+│   ├── Dockerfile             # Multi-stage Python 3.12 + venv + tini + non-root
 │   └── .dockerignore
 ├── db/
-│   ├── Dockerfile           # Image MySQL 8.0 + clone ingeco-db + init.sql
+│   ├── Dockerfile             # Multi-stage MariaDB 10.11 + image seeder 100k
+│   ├── 02-compat-schema.sql   # Compatibilité schéma db@main <-> back@dev
+│   ├── seed_entrypoint.py     # Génération/insertion idempotente + comptes démo
 │   └── .dockerignore
 └── README.md
 ```
 
 ---
 
-## 🔑 Gestion des secrets et clonage
+## 🚀 Démarrage rapide
 
-Les dépôts de l'organisation `Anolteam` sont privés. Les Dockerfiles utilisent le mécanisme **Docker BuildKit Secret Mount** (`RUN --mount=type=secret,id=...`) ainsi qu'un fallback sur build arguments (`ARG GITHUB_TOKEN`).
+### 1. Authentification BuildKit pour cloner les dépôts privés
 
-### 1. Prérequis : Générer un token GitHub (PAT)
+Les dépôts GitHub (`ingeco-front`, `ingeco-back`, `ingeco-db`) étant privés, Docker BuildKit utilise le secret `GITHUB_TOKEN` **uniquement pendant le build** (aucun token n'est écrit dans les couches ou l'historique des images).
 
-Créez un Personal Access Token GitHub (Classic ou Fine-grained) avec la permission suivante :
-- **Contents : Read** sur les dépôts de l'organisation `Anolteam` (`ingeco-front`, `ingeco-back`, `ingeco-db`).
-
-### 2. Configuration du fichier `.env`
-
-Dans le dossier `images/`, copiez le fichier d'exemple :
-
-```bash
-cp .env.example .env
-```
-
-Puis renseignez votre token dans `.env` :
-
-```env
-GITHUB_TOKEN=ghp_votretokentreslongici
-```
-
-Vous pouvez également définir des tokens distincts par dépôt (`FRONT_REPO_TOKEN`, `BACK_REPO_TOKEN`, `DB_REPO_TOKEN`) ou changer la branche ciblée (`FRONT_REPO_REF=dev`, etc.).
-
----
-
-## 🚀 Démarrage rapide (Docker Compose)
-
-### 1. Construire les images
-
-Activez Docker BuildKit (recommandé pour la sécurité des secrets) et lancez le build :
-
-```bash
-# PowerShell
-$env:DOCKER_BUILDKIT=1; docker compose build
-
-# Linux / macOS / Bash
-DOCKER_BUILDKIT=1 docker compose build
-```
-
-### 2. Démarrer l'ensemble des services
-
-```bash
+#### PowerShell (Windows)
+```powershell
+$env:GITHUB_TOKEN = (gh auth token)
+$env:DOCKER_BUILDKIT = "1"
+docker compose build
 docker compose up -d
 ```
 
-### 3. Vérifier les accès
+#### Bash (Linux / macOS)
+```bash
+export GITHUB_TOKEN="$(gh auth token)"
+export DOCKER_BUILDKIT=1
+docker compose build
+docker compose up -d
+```
 
-| Service | URL | Description |
+> Vous pouvez aussi copier `.env.example` vers `.env` (`cp .env.example .env`) et y renseigner `GITHUB_TOKEN=...`, personnaliser les ports/identifiants fictifs, ou définir une clé CARTO optionnelle `VITE_CARTO_API_KEY=...` (nécessite `docker compose build --no-cache front` après modification).
+
+### 2. Accès aux services
+
+| Service | URL / Port | Description |
 |---|---|---|
-| **Front** | [http://localhost:5173](http://localhost:5173) | Application React + Vite (HMR actif) |
-| **Back** | [http://localhost:8000/docs](http://localhost:8000/docs) | Swagger OpenAPI FastAPI |
-| **API Back** | [http://localhost:8000/api/v1/projects](http://localhost:8000/api/v1/projects) | Endpoint projets |
-| **MySQL DB** | `localhost:3306` | Base MySQL `ingeco_db` |
+| **Application Front** | [http://localhost:8080](http://localhost:8080) | Interface React servie par Nginx (+ proxy `/api/`) |
+| **Healthcheck Front** | [http://localhost:8080/healthz](http://localhost:8080/healthz) | Statut Nginx (`ok`) |
+| **API / Swagger** | [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs) | Documentation OpenAPI FastAPI (exposé en local uniquement) |
+| **Healthcheck Back** | [http://127.0.0.1:8000/health](http://127.0.0.1:8000/health) | Vérifie la connexion MariaDB (`"database": "connected"`) |
+| **MariaDB (fictive)** | `127.0.0.1:3306` | Base `ingeco_connect` (100 000 lignes fictives) |
 
 ---
 
-## 🔥 Fonctionnement du Hot Reload (Dev)
+## 🧪 Comptes fictifs de démonstration
 
-Dans `docker-compose.yml`, les dossiers locaux frères (`../front` et `../back`) sont montés en volumes dans les conteneurs :
+Le script `db/seed_entrypoint.py` crée 3 comptes déterministes (issus du jeu fictif) avec un hash `pbkdf2_sha256` compatible avec le backend (mot de passe par défaut : `IngecoDemo2026!`, configurable via `DEMO_USER_PASSWORD`) :
 
-```yaml
-# Front
-volumes:
-  - ../front:/app
-  - /app/node_modules # Protège les binaires Linux de node_modules
-
-# Back
-volumes:
-  - ../back:/app
-```
-
-1. **Front-end** :
-   - Vite écoute sur `0.0.0.0:5173`.
-   - `CHOKIDAR_USEPOLLING=true` et `WATCHPACK_POLLING=true` sont activés pour garantir la détection immédiate des modifications de fichiers hôte (y compris sous Windows / WSL2).
-   - Les modifications effectuées sur `front/src/...` sont appliquées instantanément par HMR dans le navigateur sans recharger la page.
-   - Les requêtes `/api/*` sont relayées automatiquement vers le backend via le proxy Vite (`http://back:8000`).
-
-2. **Back-end** :
-   - Uvicorn tourne avec l'option `--reload` sur `0.0.0.0:8000`.
-   - Toute modification sur `back/app/...` déclenche un rechargement automatique du serveur Python.
-
-3. **Base de données** :
-   - Le script `init.sql` (schéma initial) est extrait lors du build depuis `ingeco-db`.
-   - Les données persistantes sont stockées dans le volume Docker nommé `ingeco_db_data`.
-   - Le fichier `../db/init.sql` est également monté en lecture seule pour permettre de tester facilement des modifications du schéma sans devoir reconstruire l'image.
+| Rôle | Email | Mot de passe |
+|---|---|---|
+| **Usager** | `usager@ingeco-test.fr` | `IngecoDemo2026!` |
+| **Chauffeur** | `chauffeur@ingeco-test.fr` | `IngecoDemo2026!` |
+| **Administrateur** | `admin@ingeco-test.fr` | `IngecoDemo2026!` |
 
 ---
 
-## 🛠️ Construction individuelle des images (Standalone)
-
-Si vous souhaitez construire ou exécuter une image individuellement :
-
-### Front :
-```bash
-# Avec BuildKit secret mount (recommandé)
-docker build --secret id=github_token,env=GITHUB_TOKEN -t ingeco-front:dev ./front
-
-# Ou avec build-arg :
-docker build --build-arg GITHUB_TOKEN=$GITHUB_TOKEN -t ingeco-front:dev ./front
-
-# Lancement autonome :
-docker run -p 5173:5173 ingeco-front:dev
-```
-
-### Back :
-```bash
-docker build --secret id=github_token,env=GITHUB_TOKEN -t ingeco-back:dev ./back
-docker run -p 8000:8000 ingeco-back:dev
-```
-
-### DB :
-```bash
-docker build --secret id=github_token,env=GITHUB_TOKEN -t ingeco-db:dev ./db
-docker run -p 3306:3306 -e MYSQL_ROOT_PASSWORD=rootpassword -e MYSQL_DATABASE=ingeco_db ingeco-db:dev
-```
-
----
-
-## 📋 Commandes utiles
+## 🔧 Maintenance et réinitialisation
 
 ```bash
-# Consulter les logs en temps réel
-docker compose logs -f
+# Consulter l'état des services et les logs d'initialisation de la base fictive
+docker compose ps -a
+docker compose logs -f db-seed
 
-# Consulter les logs d'un service spécifique
-docker compose logs -f front
-docker compose logs -f back
-docker compose logs -f db
+# Forcer un nouveau clone des branches distantes (ex. après un push sur front/dev ou back/dev)
+docker compose build --no-cache --build-arg CACHE_BUST=$(date +%s)
+docker compose up -d
 
-# Arrêter les conteneurs
-docker compose stop
-
-# Arrêter et supprimer conteneurs et réseau
-docker compose down
-
-# Réinitialiser complètement la base de données (supprimer les volumes)
+# Réinitialiser complètement la base fictive (supprime le volume et réinjecte les 100 000 lignes)
 docker compose down -v
+docker compose up -d
 ```
